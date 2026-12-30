@@ -1,0 +1,43 @@
+Sample conversation with the voice support agent.
+Personal details are shown masked, exactly as they are stored.
+----------------------------------------------------------------
+
+User:  Hi, my phone is [PHONE], where is ORD100?
+Agent: Order ORD100 is shipped, ETA tomorrow.
+Tool:  tool:order_status
+
+User:  Email me at [EMAIL] about ORD200
+Agent: Order ORD200 is processing, ETA 2 days.
+Tool:  tool:order_status
+
+User:  Can I get a refund for it?
+Agent: I have started a refund for order ORD200 before it ships.
+       The money will reach your account in 3 to 5 working days.
+Tool:  tool:refund
+Note:  "it" resolved to ORD200, the order mentioned in the previous turn.
+
+User:  Please change the address to Pune for ORD200
+Agent: Done. Order ORD200 will now be delivered to Pune.
+Tool:  tool:address_change
+
+User:  I want to talk to a human
+Agent: Of course. I am connecting you to a support specialist.
+       Please stay on the line for a moment.
+Tool:  tool:human_handoff
+
+----------------------------------------------------------------
+Barge-in example: the caller interrupts after the first chunk.
+
+User:  What can you do?
+Agent: I can check your order status, start a refund, update a
+       delivery address, or connect you to a support specialist.
+       [caller interrupts here, remaining chunk is not spoken]
+State: interrupted
+
+----------------------------------------------------------------
+Latency waterfall for one turn (values vary by machine):
+
+pii_mask        0.009 ms #########
+nlu_tool        0.021 ms #######################
+tts_chunk       0.006 ms ######
+total           0.036 ms
