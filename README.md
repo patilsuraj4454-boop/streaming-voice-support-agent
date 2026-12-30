@@ -5,6 +5,47 @@ audio hardware is needed: speech in and speech out are represented by plain
 text, which keeps the whole flow runnable and testable in a terminal while
 preserving the shape a real telephony integration would have.
 
+## Quickstart
+
+Clone, then run the web app (Python 3.10+, no packages to install):
+
+```bash
+python3 app.py
+# open http://127.0.0.1:8000
+```
+
+The page serves the dashboard with a live text-chat panel. The same
+pipeline is available as JSON:
+
+```bash
+curl http://127.0.0.1:8000/api/health
+curl -X POST http://127.0.0.1:8000/api/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "Where is ORD100?", "session_id": "demo"}'
+curl 'http://127.0.0.1:8000/api/orders?session_id=demo'
+curl -X POST http://127.0.0.1:8000/api/reset \
+  -H 'Content-Type: application/json' -d '{"session_id": "demo"}'
+```
+
+Chat replies include the tool that ran, the masked input, spoken chunks,
+per-stage latency, a latency waterfall, and the session's order store.
+Sessions are kept in memory, so restarting the server resets them.
+
+No API key is required. Optional `SPEECH_TO_TEXT_API_KEY` and
+`TEXT_TO_SPEECH_API_KEY` environment variables are recognised for a
+future telephony integration; the health endpoint reports only whether
+they are set, never their values.
+
+With Docker:
+
+```bash
+docker build -t streaming-voice-support-agent .
+docker run --rm -p 8000:8000 streaming-voice-support-agent
+```
+
+Set `HOST` or `PORT` to change the bind address. Run the tests with
+`python3 -m unittest -v`.
+
 Each caller utterance passes through four stages:
 
 1. **PII masking** — phone numbers, emails, card numbers and identity
