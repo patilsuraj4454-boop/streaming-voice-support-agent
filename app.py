@@ -13,6 +13,7 @@ endpoint reports only whether they are set, never their values.
 """
 
 import json
+import logging
 import os
 import re
 import threading
@@ -27,6 +28,8 @@ from agent import VoiceAgent
 
 BASE_DIR = Path(__file__).resolve().parent
 DASHBOARD = BASE_DIR / "dashboard.html"
+LOGGER = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 MAX_BODY_BYTES = 64 * 1024
 MAX_SESSIONS = 100
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -108,9 +111,8 @@ def orders_snapshot(agent):
 class Handler(BaseHTTPRequestHandler):
     server_version = "VoiceSupportAgent/1.0"
 
-    def log_message(self, format, *args):  # noqa: A002 - stdlib signature
-        if os.environ.get("APP_DEBUG"):
-            super().log_message(format, *args)
+    def log_message(self, format, *args):  # noqa: A002
+        LOGGER.info(json.dumps({"event": "http", "client": self.client_address[0], "message": format % args}))
 
     def _send(self, status, body, content_type):
         if isinstance(body, str):
@@ -140,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY_BYTES:
+        if length < 0 or length > MAX_BODY_BYTES:
             raise ValueError("request body is too large")
         raw = self.rfile.read(length) if length else b"{}"
         if not raw.strip():
@@ -159,11 +161,23 @@ class Handler(BaseHTTPRequestHandler):
             )
         return session_id
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            LOGGER.exception(json.dumps({"event": "unhandled_error"}))
+            try:
+                self._send_json(500, {"error": "internal server error"})
+            except Exception:
+                pass
+
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/dashboard.html"):
             self._send_dashboard()
-        elif parsed.path == "/api/health":
+        elif parsed.path in ("/health", "/api/health"):
             self._send_json(
                 200,
                 {

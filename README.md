@@ -323,3 +323,9 @@ Modules use flat imports, so run everything from inside this directory.
   Very long sentences are split further at clause boundaries.
 - **State lives in the session, not the agent.** One routing object can
   serve many callers by giving each caller their own session and store.
+
+## Production readiness
+
+Live-wired MVP: `python3 app.py` serves the dashboard, `GET /health` returns `{"status": "ok"}`, and the dashboard calls the real local `/api/*` endpoints. Configuration uses `HOST` and `PORT` (see `.env.example`). Requests have size limits, errors are returned as JSON without tracebacks, and HTTP logs are structured JSON.
+
+Enterprise production blockers: Real telephony, speech-to-text and text-to-speech providers, a production order database/CRM, authentication/SSO, call recording consent and retention policies are external setup.
