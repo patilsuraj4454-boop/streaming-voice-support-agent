@@ -1,16 +1,26 @@
 """Intent detection for caller utterances.
 
-This is a small keyword router rather than a trained model.  That keeps
-the demo dependency free and makes every routing decision easy to explain
-and to test: given an utterance, :func:`detect_intent` always returns the
-same intent, the order id it found (if any) and the words that matched.
+Routing is two-layered.  Deterministic keyword rules run first, so the
+phrasings they already cover keep behaving exactly as before.  When no
+rule matches, the local Naive Bayes classifier in ``ml_classifier.py``
+(trained on bundled English, Marathi and Hindi examples) gets a chance:
+its intent is used only when its confidence clears
+:data:`ML_CONFIDENCE_THRESHOLD`, otherwise the utterance stays
+``unknown``.  Either way the classifier's prediction, confidence,
+per-intent probabilities and language guess ride along on the result.
 """
 
 import re
 from dataclasses import dataclass, field
 
+import ml_classifier
+
 
 ORDER_ID_PATTERN = re.compile(r"\bORD\d+\b", re.IGNORECASE)
+
+# Below this posterior probability the classifier is treated as unsure
+# and the utterance falls back to "unknown" instead of being misrouted.
+ML_CONFIDENCE_THRESHOLD = 0.30
 
 # Checked in order, so a request that mentions several topics is routed to
 # the most specific one.  Asking for a person wins over everything else:
@@ -111,11 +121,20 @@ class Intent:
     name: str
     order_id: str = None
     matched: list = field(default_factory=list)
+    # Classifier output for the same utterance, whichever layer routed it.
+    # ``ml_intent`` is the classifier's own pick, which may differ from
+    # ``name`` when a keyword rule routed the utterance.
+    ml_intent: str = "unknown"
+    confidence: float = 0.0
+    probabilities: dict = field(default_factory=dict)
+    language: str = "unknown"
+    language_confidence: float = 0.0
+    source: str = "rules"  # "rules", "ml" or "fallback"
 
     @property
     def needs_order_id(self):
         """True for intents that act on one specific order."""
-        return self.name in ("order_status", "refund", "address_change")
+        return self.name in ("order_status", "refund", "address_change", "cancel")
 
 
 def extract_order_id(text):
@@ -145,17 +164,38 @@ def detect_intent(text):
 
     An utterance that names an order but uses no known keyword, such as
     "ORD100 please", is treated as an order status question, because that
-    is overwhelmingly what a caller means by it.
+    is overwhelmingly what a caller means by it.  Other unmatched
+    utterances go to the classifier (see the module docstring), which is
+    how Marathi and Hindi phrasings such as "maza order kuthe ahe" route.
     """
     cleaned = (text or "").strip()
     if not cleaned:
-        return Intent(name="empty")
+        return Intent(name="empty", source="fallback")
     lowered = cleaned.lower()
     order_id = extract_order_id(cleaned)
+    prediction = ml_classifier.classify_intent(cleaned)
+    common = {
+        "order_id": order_id,
+        "ml_intent": prediction.intent,
+        "confidence": prediction.confidence,
+        "probabilities": prediction.probabilities,
+        "language": prediction.language,
+        "language_confidence": prediction.language_confidence,
+    }
     for name, keywords in INTENT_KEYWORDS:
         matched = [word for word in keywords if _keyword_matches(lowered, word)]
         if matched:
-            return Intent(name=name, order_id=order_id, matched=matched)
+            return Intent(name=name, matched=matched, source="rules", **common)
+    # The classifier runs before the bare-order-id fallback so that
+    # "cancel ORD200" routes to cancel, not order status.  A bare
+    # "ORD100 please" scores well under the threshold, so it still
+    # falls through to the order-status reading below.
+    if prediction.intent != "unknown" and (
+        prediction.confidence >= ML_CONFIDENCE_THRESHOLD
+    ):
+        return Intent(name=prediction.intent, matched=[], source="ml", **common)
     if order_id is not None:
-        return Intent(name="order_status", order_id=order_id, matched=["order id"])
-    return Intent(name="unknown", order_id=order_id)
+        return Intent(
+            name="order_status", matched=["order id"], source="rules", **common
+        )
+    return Intent(name="unknown", source="fallback", **common)

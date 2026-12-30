@@ -21,6 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import ml_classifier
+import nlu
 from agent import VoiceAgent
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -190,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/chat", "/api/reset"):
+        if path not in ("/api/chat", "/api/reset", "/api/intent"):
             self._send_json(404, {"error": "not found"})
             return
         try:
@@ -198,6 +200,20 @@ class Handler(BaseHTTPRequestHandler):
             session_id = self._session_id(payload.get("session_id", "default"))
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
             self._send_json(400, {"error": str(error)})
+            return
+
+        if path == "/api/intent":
+            text = payload.get("text", payload.get("message", ""))
+            if not isinstance(text, str) or not text.strip():
+                self._send_json(400, {"error": "text must be a non-empty string"})
+                return
+            prediction = ml_classifier.classify_intent(text)
+            routed = nlu.detect_intent(text)
+            body = prediction.to_dict()
+            body["routed_intent"] = routed.name
+            body["source"] = routed.source
+            body["order_id"] = routed.order_id
+            self._send_json(200, body)
             return
 
         if path == "/api/reset":

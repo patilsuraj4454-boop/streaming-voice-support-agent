@@ -112,6 +112,33 @@ def change_address(store, order_id, new_city=None):
     return ToolResult(tool="tool:address_change", reply=reply, order_id=order.order_id)
 
 
+def cancel_order(store, order_id):
+    """Cancel an order that has not shipped yet."""
+    order = store.get(order_id)
+    if order is None:
+        result = _not_found(order_id)
+        result.tool = "tool:cancel"
+        return result
+    if order.status == "cancelled":
+        reply = "Order {} is already cancelled.".format(order.order_id)
+        return ToolResult(tool="tool:cancel", reply=reply, order_id=order.order_id)
+    if not order.is_cancellable:
+        reply = (
+            "Order {} is {}, so it can no longer be cancelled. "
+            "You can refuse the parcel on arrival instead."
+        ).format(order.order_id, order.status)
+        return ToolResult(
+            tool="tool:cancel", reply=reply, order_id=order.order_id, success=False
+        )
+    order.status = "cancelled"
+    order.notes.append("Cancelled at the caller's request")
+    reply = (
+        "Done. Order {} has been cancelled, and any payment taken "
+        "returns to your account automatically."
+    ).format(order.order_id)
+    return ToolResult(tool="tool:cancel", reply=reply, order_id=order.order_id)
+
+
 def human_handoff(session=None):
     """Escalate the conversation to a person.
 
@@ -134,6 +161,7 @@ def ask_for_order_id(action):
         "refund": "I can help with a refund. Please share your order ID.",
         "address_change": "I can update the delivery address. Please share your order ID.",
         "order_status": "I can check that for you. Please share your order ID.",
+        "cancel": "I can cancel that for you. Please share your order ID.",
     }
     reply = replies.get(action, "Please share your order ID.")
     return ToolResult(tool="tool:none", reply=reply, success=False)

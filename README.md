@@ -22,12 +22,17 @@ curl http://127.0.0.1:8000/api/health
 curl -X POST http://127.0.0.1:8000/api/chat \
   -H 'Content-Type: application/json' \
   -d '{"message": "Where is ORD100?", "session_id": "demo"}'
+curl -X POST http://127.0.0.1:8000/api/intent \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "maza order kuthe ahe"}'
 curl 'http://127.0.0.1:8000/api/orders?session_id=demo'
 curl -X POST http://127.0.0.1:8000/api/reset \
   -H 'Content-Type: application/json' -d '{"session_id": "demo"}'
 ```
 
-Chat replies include the tool that ran, the masked input, spoken chunks,
+Chat replies include the routed intent, the local classifier's pick with
+its confidence, per-intent probabilities and language guess under
+`ml_intent`, the tool that ran, the masked input, spoken chunks,
 per-stage latency, a latency waterfall, and the session's order store.
 Sessions are kept in memory, so restarting the server resets them.
 
@@ -50,9 +55,11 @@ Each caller utterance passes through four stages:
 
 1. **PII masking** — phone numbers, emails, card numbers and identity
    numbers are masked before anything is stored or logged.
-2. **Intent detection and tool-calling** — the utterance is routed to a
-   tool (order status, refund, address change, human handoff) that runs
-   against a sample order store.
+2. **Intent detection and tool-calling** — keyword rules route the
+   phrasings they cover; anything else goes to a local Naive Bayes
+   classifier (English, Marathi and Hindi), and the routed intent calls
+   a tool (order status, refund, address change, cancel, human handoff)
+   that runs against a sample order store.
 3. **Chunked speech output** — the reply is split into sentence chunks for
    streaming text-to-speech, with barge-in support when the caller
    interrupts.
@@ -121,8 +128,8 @@ print(result["state"])          # idle
 print(agent.waterfall())
 ```
 
-`handle()` returns a dictionary with `masked_input`, `tool`, `reply`,
-`spoken_chunks`, `state` and `latency_ms`. Passing
+`handle()` returns a dictionary with `masked_input`, `intent`,
+`ml_intent`, `tool`, `reply`, `spoken_chunks`, `state` and `latency_ms`. Passing
 `barge_in_after_chunks=1` simulates the caller interrupting after the
 first spoken chunk, which stops playback and leaves the state as
 `interrupted`.
@@ -137,6 +144,8 @@ See `sample_conversation.txt` for a full worked conversation.
 | "Refund ORD200" | refund | `tool:refund` | Starts a refund, or explains why it must wait |
 | "Change the address to Pune for ORD200" | address_change | `tool:address_change` | Updates the delivery city while the order is still processing |
 | "Talk to a human" | human_handoff | `tool:human_handoff` | Escalates and flags the session |
+| "Cancel ORD200" / "order radda kara" | cancel | `tool:cancel` | Cancels an order that has not shipped |
+| "This service is terrible" | complaint | `tool:complaint` | Apologises, notes the complaint, offers a specialist |
 | "Help" / "What can you do?" | help | `tool:none` | Lists the available actions |
 | "Hi" / "Thanks, bye" | greeting / goodbye | `tool:none` | Opens or closes the call politely |
 
@@ -150,6 +159,72 @@ order can be refunded or re-addressed straight away, a shipped order has
 to arrive before a return and refund can start, a delivered order can be
 refunded with a pickup, and a cancelled order has nothing left to refund.
 Requesting the same refund twice reports that it is already in progress.
+
+## Local ML intent classifier
+
+`ml_classifier.py` is a multinomial Naive Bayes classifier written from
+scratch on the standard library only — no packages, no network calls, no
+keys. Word unigrams and bigrams are counted per intent with Laplace
+smoothing, scores are computed in log space, and the result is a
+normalised probability for every intent. A second model trained on the
+same examples guesses the language (`en`, `mr` or `hi`).
+
+It recognises nine intents: `greeting`, `goodbye`, `help`,
+`order_status`, `refund`, `address_change`, `cancel`, `complaint` and
+`human_handoff`. The bundled training set holds 99 hand-written labelled
+examples — 11 per intent, spread across English, Marathi in Roman and
+Devanagari script, and Hindi in Roman and Devanagari script — so
+phrasings like "maza order kuthe ahe", "माझा ऑर्डर कुठे आहे",
+"mere paise wapas karo" and "मुझे रिफंड चाहिए" route without any keyword
+rule naming them. The examples are invented sample utterances, not data
+collected from real callers; adding rows to `TRAINING_EXAMPLES` and
+restarting is all retraining takes.
+
+Routing stays conservative. Keyword rules in `nlu.py` run first, so
+phrasings they already cover behave exactly as before. Only unmatched
+utterances reach the classifier, and its pick is used only when the
+confidence is at least 0.30; below that, or when no word was ever seen
+in training, the utterance stays `unknown` and the agent asks again
+instead of guessing. Every result still carries the classifier's pick,
+confidence, probabilities, language guess and which layer routed it
+(`source`: `rules`, `ml` or `fallback`).
+
+Try it directly:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/intent \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "maze paise parat dya"}'
+```
+
+```json
+{
+  "intent": "refund",
+  "confidence": 0.95,
+  "probabilities": {"refund": 0.95, "address_change": 0.01, "...": "..."},
+  "language": "mr",
+  "language_name": "Marathi",
+  "language_confidence": 0.99,
+  "routed_intent": "refund",
+  "source": "ml",
+  "order_id": null
+}
+```
+
+(Numbers above are illustrative and rounded.) `POST /api/chat` responses
+carry the same block as `ml_intent`, next to the routed `intent`. In
+Python: `from ml_classifier import classify_intent`.
+
+Limitations, honestly: 99 examples is a teaching-sized dataset, so
+unseen vocabulary, heavy code-mixing, sarcasm and multi-request
+utterances ("refund this and also change my address") can land on the
+wrong intent or fall back to `unknown`. Confidence is a posterior over
+these nine intents, not a calibrated measure of correctness, and the
+language guess is weakest on very short or script-shared phrases.
+Marathi and Hindi share the Devanagari script, so the guess leans on
+word choice rather than script. Treat the classifier as a local,
+inspectable baseline: real call transcripts, held-out evaluation and a
+bigger labelled set are what would make it production-grade.
 
 ## Sample orders
 
@@ -217,13 +292,17 @@ meaningful than a single turn when hunting for a slow stage.
 | `agent.py` | `VoiceAgent` orchestration, public API and demo |
 | `main.py` | Command line entry point, demo and interactive modes |
 | `pii.py` | Sensitive-data patterns and masking |
-| `nlu.py` | Intent detection and order id extraction |
+| `nlu.py` | Keyword rules, classifier fallback and order id extraction |
+| `ml_classifier.py` | Naive Bayes intent/language classifier and training examples |
 | `tools.py` | Order status, refund, address change and handoff tools |
 | `orders.py` | `Order` records, sample data and the order store |
 | `tts.py` | Sentence chunking and barge-in speech simulation |
 | `session.py` | Conversation state, turn history and context |
 | `latency.py` | Stage timing, waterfall rendering and statistics |
 | `test_agent.py` | Unit tests for every module |
+| `test_ml_classifier.py` | Classifier, routing and intent-endpoint tests |
+| `test_app.py` | HTTP endpoint tests |
+| `app.py` | Web server, dashboard and JSON API |
 | `sample_conversation.txt` | A worked example conversation |
 | `dashboard.html` | Self-contained live call console (transcript, waterfall, tools) |
 
@@ -231,10 +310,12 @@ Modules use flat imports, so run everything from inside this directory.
 
 ## Design notes
 
-- **Keyword routing, not a trained model.** Every routing decision is
-  deterministic and explainable, and the tests pin the behaviour down.
-  The `nlu.detect_intent` interface is the seam where a model could be
-  swapped in later.
+- **Rules first, local model second.** Keyword routing stays
+  deterministic for the phrasings it covers; the Naive Bayes classifier
+  only sees what the rules miss, must clear a confidence threshold, and
+  exposes its probabilities so every decision stays inspectable. The
+  `nlu.detect_intent` interface is the seam where either layer could be
+  swapped later.
 - **Tools never raise for a bad order id.** On a phone call there is no
   error page, so every outcome becomes a sentence the agent can say.
 - **Sentence chunking.** Streaming one sentence at a time keeps the

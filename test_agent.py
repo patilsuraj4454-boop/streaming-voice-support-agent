@@ -191,6 +191,8 @@ class VoiceAgentTests(unittest.TestCase):
         result = VoiceAgent().handle("where is ORD200?")
         expected = {
             "masked_input",
+            "intent",
+            "ml_intent",
             "tool",
             "reply",
             "spoken_chunks",

@@ -42,6 +42,10 @@ UNKNOWN_REPLY = (
 )
 EMPTY_REPLY = "Sorry, I did not catch that. Could you please repeat?"
 GOODBYE_REPLY = "Thank you for calling. Have a good day!"
+COMPLAINT_REPLY = (
+    "I am sorry about that experience. I have noted your complaint; "
+    "say \"talk to a human\" if you would like a specialist to take it up."
+)
 
 
 class VoiceAgent:
@@ -139,6 +143,12 @@ class VoiceAgent:
                 return intent, tools.ask_for_order_id("address_change")
             city = self._extract_city(masked_input)
             return intent, tools.change_address(self.store, order_id, city)
+        if intent.name == "cancel":
+            if order_id is None:
+                return intent, tools.ask_for_order_id("cancel")
+            return intent, tools.cancel_order(self.store, order_id)
+        if intent.name == "complaint":
+            return intent, tools.ToolResult(tool="tool:complaint", reply=COMPLAINT_REPLY)
         if intent.name == "help":
             return intent, tools.ToolResult(tool="tool:none", reply=HELP_REPLY)
         if intent.name == "goodbye":
@@ -152,7 +162,9 @@ class VoiceAgent:
     def handle(self, utterance, barge_in_after_chunks=None):
         """Handle one caller utterance and return the turn result.
 
-        The returned dictionary contains the masked input, the tool that
+        The returned dictionary contains the masked input, the routed
+        intent with the classifier's confidence, probabilities and
+        language guess under ``ml_intent``, the tool that
         ran, the full reply, the chunks actually spoken before any
         barge-in, the resulting conversation state and the per-stage
         latency in milliseconds.
@@ -183,6 +195,18 @@ class VoiceAgent:
         self.session.record_turn(turn)
         return {
             "masked_input": masked_input,
+            "intent": intent.name,
+            "ml_intent": {
+                "intent": intent.ml_intent,
+                "confidence": round(intent.confidence, 6),
+                "probabilities": {
+                    label: round(probability, 6)
+                    for label, probability in intent.probabilities.items()
+                },
+                "language": intent.language,
+                "language_confidence": round(intent.language_confidence, 6),
+                "source": intent.source,
+            },
             "tool": result.tool,
             "reply": result.reply,
             "spoken_chunks": speech.spoken_chunks,
